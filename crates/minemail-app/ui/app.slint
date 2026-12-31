@@ -1,0 +1,829 @@
+import { Button, LineEdit, TextEdit, ScrollView, ComboBox } from "std-widgets.slint";
+
+export struct AccountItem {
+    id: int,
+    name: string,
+    email: string,
+    color: color,
+    selected: bool,
+}
+
+export struct FolderItem {
+    role: string,
+    label: string,
+    unread: int,
+    selected: bool,
+}
+
+export struct MailRow {
+    id: int,
+    subject: string,
+    from_addr: string,
+    time_text: string,
+    snippet: string,
+    is_read: bool,
+    is_starred: bool,
+    has_attachments: bool,
+    category_label: string,
+    category_color: color,
+    account_color: color,
+    selected: bool,
+}
+
+export struct AttachmentItem {
+    id: int,
+    filename: string,
+    size_text: string,
+    local_path: string,
+}
+
+export component MainWindow inherits Window {
+    title: "MineMail";
+    preferred-width: 1280px;
+    preferred-height: 780px;
+    min-width: 960px;
+    min-height: 600px;
+    default-font-family: "Microsoft YaHei UI";
+    background: #f5f7fa;
+
+    // 导航数据
+    in-out property <[AccountItem]> accounts: [];
+    in-out property <[FolderItem]> folders: [];
+    in-out property <[MailRow]> messages: [];
+    in-out property <int> active_category: 0; // 0=全部 1=重要 2=告警 3=发票 4=周报
+    in-out property <string> search_query: "";
+    in-out property <string> status_text: "就绪";
+    in-out property <bool> is_syncing: false;
+
+    // 邮件详情
+    in-out property <bool> has_selection: false;
+    in-out property <int> selected_mail_id: -1;
+    in-out property <string> detail_subject: "";
+    in-out property <string> detail_from: "";
+    in-out property <string> detail_to: "";
+    in-out property <string> detail_time: "";
+    in-out property <bool> detail_starred: false;
+    in-out property <string> detail_text_body: "";
+    in-out property <bool> detail_has_html: false;
+    in-out property <bool> show_html_mode: true;
+    in-out property <image> detail_html_image;
+    in-out property <length> detail_html_width: 720px;
+    in-out property <length> detail_html_height: 300px;
+    in-out property <int> blocked_images_count: 0;
+    in-out property <bool> allow_remote_images: false;
+    in-out property <bool> render_in_progress: false;
+    in-out property <[AttachmentItem]> detail_attachments: [];
+
+    // 添加账号弹窗
+    in-out property <bool> show_add_account: false;
+    in-out property <[string]> preset_labels: [];
+    in-out property <int> preset_index: 0;
+    in-out property <string> form_acct_name: "";
+    in-out property <string> form_email: "";
+    in-out property <string> form_password: "";
+    in-out property <string> form_imap_host: "";
+    in-out property <string> form_imap_port: "993";
+    in-out property <string> form_smtp_host: "";
+    in-out property <string> form_smtp_port: "465";
+    in-out property <bool> form_smtp_starttls: false;
+    in-out property <string> form_preset_note: "";
+    in-out property <string> form_acct_status: "";
+    in-out property <bool> form_acct_busy: false;
+
+    // 写信 / 回复弹窗
+    in-out property <bool> show_compose: false;
+    in-out property <[string]> compose_account_labels: [];
+    in-out property <int> compose_account_index: 0;
+    in-out property <string> compose_to: "";
+    in-out property <string> compose_cc: "";
+    in-out property <string> compose_subject: "";
+    in-out property <string> compose_body: "";
+    in-out property <string> compose_attachments_summary: "无附件";
+    in-out property <string> compose_status: "";
+    in-out property <bool> compose_busy: false;
+
+    // 回调
+    callback select-account(int);
+    callback select-folder(string);
+    callback select-category(int);
+    callback search-changed(string);
+    callback trigger-sync();
+    callback select-mail(int);
+    callback toggle-star();
+    callback toggle-html-mode();
+    callback load-remote-images();
+    callback open-in-browser();
+    callback open-attachment(int);
+
+    callback open-add-account();
+    callback preset-changed(int);
+    callback submit-add-account();
+    callback close-add-account();
+
+    callback open-compose();
+    callback open-reply();
+    callback add-compose-attachment();
+    callback clear-compose-attachments();
+    callback submit-compose();
+    callback close-compose();
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // 左栏：账号 + 文件夹
+        Rectangle {
+            width: 215px;
+            background: #eef2f6;
+            border-width: 1px;
+            border-color: #dde3ea;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "MineMail";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: #1b2430;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "写信";
+                        height: 28px;
+                        clicked => { root.open-compose(); }
+                    }
+                }
+
+                Rectangle { height: 1px; background: #dde3ea; }
+
+                Text {
+                    text: "文件夹";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: #64748b;
+                }
+
+                for folder in root.folders: Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: folder.selected ? #dbeafe : transparent;
+                    TouchArea {
+                        clicked => { root.select-folder(folder.role); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+                            Text {
+                                text: folder.label;
+                                font-size: 13px;
+                                font-weight: folder.selected ? 600 : 400;
+                                color: folder.selected ? #1d4ed8 : #334155;
+                                vertical-alignment: center;
+                            }
+                            if folder.unread > 0: Rectangle {
+                                width: 22px;
+                                height: 18px;
+                                border-radius: 9px;
+                                background: #2563eb;
+                                y: 7px;
+                                Text {
+                                    text: folder.unread;
+                                    font-size: 10px;
+                                    color: #ffffff;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 6px; }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "邮箱账号";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: #64748b;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "+ 添加";
+                        height: 24px;
+                        clicked => { root.open-add-account(); }
+                    }
+                }
+
+                for acct in root.accounts: Rectangle {
+                    height: 44px;
+                    border-radius: 6px;
+                    background: acct.selected ? #e2e8f0 : transparent;
+                    TouchArea {
+                        clicked => { root.select-account(acct.id); }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            alignment: start;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                y: 18px;
+                                border-radius: 4px;
+                                background: acct.color;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+                                Text {
+                                    text: acct.name;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #1e293b;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: acct.email;
+                                    font-size: 10px;
+                                    color: #64748b;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                Rectangle { height: 1px; background: #dde3ea; }
+                Text {
+                    text: root.status_text;
+                    font-size: 11px;
+                    color: #64748b;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // 中栏：分流标签 + 搜索 + 邮件列表
+        Rectangle {
+            width: 345px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #e2e8f0;
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        placeholder-text: "中文秒搜：主题 / 正文 / 附件…";
+                        text <=> root.search_query;
+                        edited(val) => { root.search-changed(val); }
+                        accepted(val) => { root.search-changed(val); }
+                    }
+                    Button {
+                        text: root.is_syncing ? "同步中" : "同步";
+                        height: 30px;
+                        enabled: !root.is_syncing;
+                        clicked => { root.trigger-sync(); }
+                    }
+                }
+
+                // Split Inbox 顶部分流标签
+                HorizontalLayout {
+                    spacing: 4px;
+                    for cat[idx] in ["全部", "重要", "告警", "发票", "周报"]: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 26px;
+                        border-radius: 5px;
+                        background: root.active_category == idx ? #2563eb : #f1f5f9;
+                        TouchArea {
+                            clicked => { root.select-category(idx); }
+                            Text {
+                                text: cat;
+                                font-size: 12px;
+                                font-weight: root.active_category == idx ? 600 : 400;
+                                color: root.active_category == idx ? #ffffff : #475569;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: #e2e8f0; }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 4px;
+                        padding-right: 4px;
+
+                        if root.messages.length == 0: Rectangle {
+                            height: 120px;
+                            Text {
+                                text: "暂无匹配的邮件";
+                                color: #94a3b8;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        for mail in root.messages: Rectangle {
+                            height: 82px;
+                            border-radius: 6px;
+                            background: mail.selected ? #eff6ff : (mail.is_read ? #ffffff : #f8fafc);
+                            border-width: 1px;
+                            border-color: mail.selected ? #93c5fd : #e5e7eb;
+
+                            TouchArea {
+                                clicked => { root.select-mail(mail.id); }
+                                VerticalLayout {
+                                    padding: 9px;
+                                    spacing: 3px;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: space-between;
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            alignment: start;
+                                            if !mail.is_read: Rectangle {
+                                                width: 7px;
+                                                height: 7px;
+                                                y: 4px;
+                                                border-radius: 3.5px;
+                                                background: #2563eb;
+                                            }
+                                            Text {
+                                                text: mail.from_addr;
+                                                font-size: 12px;
+                                                font-weight: mail.is_read ? 400 : 700;
+                                                color: #0f172a;
+                                                overflow: elide;
+                                                max-width: 200px;
+                                            }
+                                        }
+                                        Text {
+                                            text: mail.time_text;
+                                            font-size: 11px;
+                                            color: #64748b;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: mail.subject;
+                                        font-size: 12px;
+                                        font-weight: mail.is_read ? 500 : 700;
+                                        color: #1e293b;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: mail.snippet;
+                                            font-size: 11px;
+                                            color: #64748b;
+                                            overflow: elide;
+                                        }
+                                        if mail.category_label != "": Rectangle {
+                                            height: 16px;
+                                            border-radius: 3px;
+                                            background: mail.category_color;
+                                            HorizontalLayout {
+                                                padding-left: 4px;
+                                                padding-right: 4px;
+                                                Text {
+                                                    text: mail.category_label;
+                                                    font-size: 10px;
+                                                    color: #ffffff;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                        if mail.has_attachments: Text {
+                                            text: "📎";
+                                            font-size: 11px;
+                                        }
+                                        if mail.is_starred: Text {
+                                            text: "★";
+                                            font-size: 11px;
+                                            color: #eab308;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 右栏：正文阅读（Blitz 离屏 HTML / 纯文本）+ 附件
+        Rectangle {
+            horizontal-stretch: 1;
+            background: #ffffff;
+
+            if !root.has_selection: Rectangle {
+                Text {
+                    text: "在左侧选择一封邮件开始阅读";
+                    font-size: 14px;
+                    color: #94a3b8;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.has_selection: VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.detail_subject;
+                        font-size: 17px;
+                        font-weight: 700;
+                        color: #0f172a;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Button {
+                        text: "回复";
+                        height: 28px;
+                        clicked => { root.open-reply(); }
+                    }
+                    Button {
+                        text: root.detail_starred ? "取消星标" : "星标";
+                        height: 28px;
+                        clicked => { root.toggle-star(); }
+                    }
+                    if root.detail_has_html: Button {
+                        text: root.show_html_mode ? "纯文本" : "HTML (Blitz)";
+                        height: 28px;
+                        clicked => { root.toggle-html-mode(); }
+                    }
+                    if root.detail_has_html: Button {
+                        text: "浏览器看原版";
+                        height: 28px;
+                        clicked => { root.open-in-browser(); }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: 6px;
+                    background: #f8fafc;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+                        Text {
+                            text: "发件人： " + root.detail_from;
+                            font-size: 12px;
+                            color: #334155;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "收件人： " + root.detail_to;
+                                font-size: 12px;
+                                color: #64748b;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.detail_time;
+                                font-size: 12px;
+                                color: #64748b;
+                            }
+                        }
+                    }
+                }
+
+                // 附件栏
+                if root.detail_attachments.length > 0: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: "附件：";
+                        font-size: 12px;
+                        font-weight: 600;
+                        color: #475569;
+                        vertical-alignment: center;
+                    }
+                    for att in root.detail_attachments: Button {
+                        text: att.filename + " (" + att.size_text + ")";
+                        height: 26px;
+                        clicked => { root.open-attachment(att.id); }
+                    }
+                }
+
+                // 追踪图片拦截提示
+                if root.show_html_mode && root.detail_has_html && root.blocked_images_count > 0 && !root.allow_remote_images: Rectangle {
+                    height: 32px;
+                    border-radius: 5px;
+                    background: #fef9c3;
+                    border-width: 1px;
+                    border-color: #fde047;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        alignment: space-between;
+                        Text {
+                            text: "已拦截 " + root.blocked_images_count + " 张外链图片（保护隐私，默认不加载追踪像素）";
+                            font-size: 12px;
+                            color: #854d0e;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "加载外链图片";
+                            height: 22px;
+                            clicked => { root.load-remote-images(); }
+                        }
+                    }
+                }
+
+                // 正文区域
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: #e2e8f0;
+                    background: #ffffff;
+                    clip: true;
+
+                    if root.render_in_progress: Rectangle {
+                        Text {
+                            text: "Blitz 正在渲染 HTML 邮件…";
+                            color: #64748b;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if !root.render_in_progress && root.show_html_mode && root.detail_has_html: ScrollView {
+                        content-width: max(self.width, root.detail_html_width);
+                        content-height: max(self.height, root.detail_html_height);
+                        Image {
+                            x: 0px;
+                            y: 0px;
+                            width: root.detail_html_width;
+                            height: root.detail_html_height;
+                            source: root.detail_html_image;
+                            image-fit: contain;
+                        }
+                    }
+
+                    if !root.render_in_progress && (!root.show_html_mode || !root.detail_has_html): TextEdit {
+                        width: 100%;
+                        height: 100%;
+                        read-only: true;
+                        wrap: word-wrap;
+                        text: root.detail_text_body;
+                    }
+                }
+            }
+        }
+    }
+
+    // 弹窗：添加账号
+    if root.show_add_account: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000066;
+
+        TouchArea {} // 拦截穿透点击
+
+        Rectangle {
+            width: 480px;
+            height: 490px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #cbd5e1;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+
+                Text {
+                    text: "添加邮箱账号（IMAP / SMTP）";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: #0f172a;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "邮箱预设"; width: 72px; font-size: 13px; vertical-alignment: center; }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.preset_labels;
+                        current-index <=> root.preset_index;
+                        selected(_) => { root.preset-changed(root.preset_index); }
+                    }
+                }
+
+                if root.form_preset_note != "": Text {
+                    text: root.form_preset_note;
+                    font-size: 11px;
+                    color: #2563eb;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "显示名称"; width: 72px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.form_acct_name; placeholder-text: "例如：工作邮箱"; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "邮箱地址"; width: 72px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.form_email; placeholder-text: "name@company.com"; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "授权码/密码"; width: 72px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; input-type: password; text <=> root.form_password; placeholder-text: "仅存入 Windows 凭据管理器"; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "IMAP"; width: 72px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.form_imap_host; placeholder-text: "imap.example.com"; }
+                    LineEdit { width: 70px; text <=> root.form_imap_port; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "SMTP"; width: 72px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.form_smtp_host; placeholder-text: "smtp.example.com"; }
+                    LineEdit { width: 70px; text <=> root.form_smtp_port; }
+                }
+
+                if root.form_acct_status != "": Text {
+                    text: root.form_acct_status;
+                    font-size: 12px;
+                    color: #dc2626;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "取消";
+                        enabled: !root.form_acct_busy;
+                        clicked => { root.close-add-account(); }
+                    }
+                    Button {
+                        text: root.form_acct_busy ? "连接测试中…" : "测试并保存";
+                        primary: true;
+                        enabled: !root.form_acct_busy;
+                        clicked => { root.submit-add-account(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // 弹窗：写信 / 回复
+    if root.show_compose: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000066;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 640px;
+            height: 520px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #cbd5e1;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+
+                Text {
+                    text: "写邮件";
+                    font-size: 16px;
+                    font-weight: 700;
+                    color: #0f172a;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "发件账号"; width: 64px; font-size: 13px; vertical-alignment: center; }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.compose_account_labels;
+                        current-index <=> root.compose_account_index;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "收件人"; width: 64px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.compose_to; placeholder-text: "多个地址用 ; 或 , 分隔"; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "抄送"; width: 64px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.compose_cc; placeholder-text: "可选"; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "主题"; width: 64px; font-size: 13px; vertical-alignment: center; }
+                    LineEdit { horizontal-stretch: 1; text <=> root.compose_subject; placeholder-text: "请输入主题"; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Button {
+                        text: "添加附件";
+                        height: 26px;
+                        clicked => { root.add-compose-attachment(); }
+                    }
+                    Button {
+                        text: "清空";
+                        height: 26px;
+                        clicked => { root.clear-compose-attachments(); }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.compose_attachments_summary;
+                        font-size: 12px;
+                        color: #64748b;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                TextEdit {
+                    vertical-stretch: 1;
+                    text <=> root.compose_body;
+                    wrap: word-wrap;
+                }
+
+                if root.compose_status != "": Text {
+                    text: root.compose_status;
+                    font-size: 12px;
+                    color: #dc2626;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "取消";
+                        enabled: !root.compose_busy;
+                        clicked => { root.close-compose(); }
+                    }
+                    Button {
+                        text: root.compose_busy ? "发送中…" : "发送";
+                        primary: true;
+                        enabled: !root.compose_busy;
+                        clicked => { root.submit-compose(); }
+                    }
+                }
+            }
+        }
+    }
+}

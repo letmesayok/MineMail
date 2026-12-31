@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/minemail-core",
+    "crates/minemail-render",
+    "crates/minemail-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

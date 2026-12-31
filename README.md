@@ -32,5 +32,18 @@ MineMail/
 
 ## 本地编译前置条件
 
-1. **Visual Studio 2022 Build Tools**：安装「使用 C++ 的桌面开发」工作负载。
+1. **Visual Studio 2022/2026 Build Tools**：安装「使用 C++ 的桌面开发」工作负载及 **Windows 11 SDK**。
 2. **Rust 工具链**：安装 Rustup（默认 `x86_64-pc-windows-msvc` 目标），完成后新开终端确认 `rustc --version` 与 `cargo --version` 可用。
+
+## 本地运行与测试
+
+```powershell
+# 运行单元测试（含中文 FTS5 分词搜索、UTF-8/GBK 解析与 Blitz 离屏渲染）
+cargo test --workspace -j 4
+
+# 编译 Release 版本（产物：target\release\minemail-app.exe）
+cargo build --release -j 4
+
+# 或直接启动
+cargo run --release -p minemail-app
+```
