@@ -1,0 +1,19 @@
+# Rust 构建产物
+/target
+**/*.rs.bk
+*.pdb
+
+# 本地数据与敏感配置
+*.db
+*.db-shm
+*.db-wal
+config.toml
+.env
+/data/
+/attachments/
+
+# 系统与编辑器文件
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
