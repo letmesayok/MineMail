@@ -60,7 +60,7 @@ pub fn sanitize_and_wrap_html(raw_html: &str, allow_remote_images: bool) -> (Str
     line-height: 1.6;
   }}
   body {{
-    padding: 16px 20px;
+    padding: 18px 28px;
     box-sizing: border-box;
     word-wrap: break-word;
   }}

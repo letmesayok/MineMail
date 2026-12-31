@@ -14,6 +14,9 @@ use minemail_core::{
     builtin_presets, imap_sync, smtp_send,
 };
 use minemail_render::{RenderOptions, open_html_in_browser, render_html_to_rgba};
+#[cfg(target_os = "windows")]
+use slint::winit_030::winit::platform::windows::{CornerPreference, WindowExtWindows};
+use slint::winit_030::{WinitWindowAccessor, winit};
 use slint::{
     CloseRequestResponse, Color, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer,
     SharedString, Timer, TimerMode, VecModel,
@@ -76,17 +79,98 @@ fn parse_hex_color(hex: &str) -> Color {
     Color::from_rgb_u8(37, 99, 235)
 }
 
-fn category_style(cat: InboxCategory) -> (&'static str, Color) {
+fn extract_sender_parts(from_addr: &str) -> (String, String) {
+    let trimmed = from_addr.trim();
+    if let (Some(lt), Some(gt)) = (trimmed.rfind('<'), trimmed.rfind('>'))
+        && gt > lt
+    {
+        let name = trimmed[..lt].trim().trim_matches('"').trim();
+        let email = trimmed[lt + 1..gt].trim();
+        if !name.is_empty() {
+            return (name.to_string(), email.to_string());
+        }
+        return (email.to_string(), String::new());
+    }
+    (trimmed.to_string(), String::new())
+}
+
+fn avatar_initial(name: &str) -> String {
+    name.chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+fn avatar_palette(seed: &str) -> (Color, Color) {
+    const PALETTE: &[((u8, u8, u8), (u8, u8, u8))] = &[
+        ((219, 234, 254), (29, 78, 216)),  // 蓝
+        ((254, 226, 226), (185, 28, 28)),  // 红
+        ((254, 243, 199), (180, 83, 9)),   // 琥珀
+        ((204, 251, 241), (15, 118, 110)), // 青
+        ((237, 233, 254), (109, 40, 217)), // 紫
+        ((220, 252, 231), (21, 128, 61)),  // 绿
+    ];
+    let hash = seed
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let ((br, bg, bb), (fr, fg, fb)) = PALETTE[hash % PALETTE.len()];
+    (Color::from_rgb_u8(br, bg, bb), Color::from_rgb_u8(fr, fg, fb))
+}
+
+fn category_style(cat: InboxCategory) -> (&'static str, Color, Color) {
     match cat {
-        InboxCategory::All => ("", Color::from_rgb_u8(100, 116, 139)),
-        InboxCategory::Important => ("重要", Color::from_rgb_u8(124, 58, 237)),
-        InboxCategory::Alert => ("告警", Color::from_rgb_u8(225, 29, 72)),
-        InboxCategory::Invoice => ("发票", Color::from_rgb_u8(217, 119, 6)),
-        InboxCategory::Report => ("周报", Color::from_rgb_u8(13, 148, 136)),
+        InboxCategory::All => (
+            "",
+            Color::from_rgb_u8(241, 245, 249),
+            Color::from_rgb_u8(71, 85, 105),
+        ),
+        InboxCategory::Important => (
+            "重要",
+            Color::from_rgb_u8(237, 233, 254),
+            Color::from_rgb_u8(109, 40, 217),
+        ),
+        InboxCategory::Alert => (
+            "告警",
+            Color::from_rgb_u8(254, 226, 226),
+            Color::from_rgb_u8(185, 28, 28),
+        ),
+        InboxCategory::Invoice => (
+            "发票",
+            Color::from_rgb_u8(254, 243, 199),
+            Color::from_rgb_u8(180, 83, 9),
+        ),
+        InboxCategory::Report => (
+            "周报",
+            Color::from_rgb_u8(204, 251, 241),
+            Color::from_rgb_u8(15, 118, 110),
+        ),
     }
 }
 
-fn format_ts(ts: i64) -> String {
+fn format_smart_time(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let Some(dt) = DateTime::from_timestamp(ts, 0) else {
+        return String::new();
+    };
+    let local = dt.with_timezone(&Local);
+    let now = Local::now();
+    let date_local = local.date_naive();
+    let date_now = now.date_naive();
+
+    if date_local == date_now {
+        local.format("%H:%M").to_string()
+    } else if date_local == date_now.pred_opt().unwrap_or(date_now) {
+        "昨天".to_string()
+    } else if local.format("%Y").to_string() == now.format("%Y").to_string() {
+        local.format("%m-%d").to_string()
+    } else {
+        local.format("%Y-%m-%d").to_string()
+    }
+}
+
+fn format_full_time(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
@@ -109,6 +193,15 @@ fn format_size(bytes: i64) -> String {
     }
 }
 
+fn compute_render_width(ui: &MainWindow) -> u32 {
+    let w = ui.get_reading_pane_width();
+    if w > 300.0 {
+        (w as u32).saturating_sub(16).clamp(620, 960)
+    } else {
+        680
+    }
+}
+
 fn refresh_ui_lists(ui: &MainWindow, store: &Arc<Mutex<MailStore>>, state: &ViewState) {
     let guard = store.lock().unwrap();
     let accounts = guard.list_accounts().unwrap_or_default();
@@ -120,12 +213,15 @@ fn refresh_ui_lists(ui: &MainWindow, store: &Arc<Mutex<MailStore>>, state: &View
         .map(|f| f.unread_count)
         .sum();
 
+    ui.set_selected_account_id(state.selected_account_id.unwrap_or(-1) as i32);
+
     let account_items: Vec<AccountItem> = accounts
         .iter()
         .map(|a| AccountItem {
             id: a.id as i32,
             name: a.name.clone().into(),
             email: a.email.clone().into(),
+            initial: avatar_initial(&a.name).into(),
             color: parse_hex_color(&a.color),
             selected: state.selected_account_id == Some(a.id),
         })
@@ -187,19 +283,24 @@ fn refresh_ui_lists(ui: &MainWindow, store: &Arc<Mutex<MailStore>>, state: &View
     let rows: Vec<MailRow> = mails
         .iter()
         .map(|m| {
-            let (cat_label, cat_color) = category_style(m.category);
+            let (cat_label, cat_bg, cat_fg) = category_style(m.category);
+            let (sender_name, _) = extract_sender_parts(&m.from_addr);
+            let (avatar_bg, avatar_fg) = avatar_palette(&sender_name);
             MailRow {
                 id: m.id as i32,
                 subject: m.subject.clone().into(),
-                from_addr: m.from_addr.clone().into(),
-                time_text: format_ts(m.date_ts).into(),
+                sender_initial: avatar_initial(&sender_name).into(),
+                sender_name: sender_name.into(),
+                avatar_bg,
+                avatar_fg,
+                time_text: format_smart_time(m.date_ts).into(),
                 snippet: m.snippet.clone().into(),
                 is_read: m.is_read,
                 is_starred: m.is_starred,
                 has_attachments: m.has_attachments,
                 category_label: cat_label.into(),
-                category_color: cat_color,
-                account_color: parse_hex_color(&m.account_color),
+                category_bg: cat_bg,
+                category_fg: cat_fg,
                 selected: state.selected_mail_id == Some(m.id),
             }
         })
@@ -229,13 +330,20 @@ fn load_mail_detail(
     state.current_html = detail.html_body.clone();
     state.allow_remote_images = false;
 
+    let (sender_name, sender_email) = extract_sender_parts(&detail.summary.from_addr);
+    let (avatar_bg, avatar_fg) = avatar_palette(&sender_name);
+
     let has_html = !detail.html_body.trim().is_empty();
     ui.set_has_selection(true);
     ui.set_selected_mail_id(mail_id as i32);
     ui.set_detail_subject(detail.summary.subject.into());
-    ui.set_detail_from(detail.summary.from_addr.into());
+    ui.set_detail_sender_initial(avatar_initial(&sender_name).into());
+    ui.set_detail_sender_name(sender_name.into());
+    ui.set_detail_sender_email(sender_email.into());
+    ui.set_detail_avatar_bg(avatar_bg);
+    ui.set_detail_avatar_fg(avatar_fg);
     ui.set_detail_to(detail.to_addrs.into());
-    ui.set_detail_time(format_ts(detail.summary.date_ts).into());
+    ui.set_detail_time(format_full_time(detail.summary.date_ts).into());
     ui.set_detail_starred(detail.summary.is_starred);
     ui.set_detail_text_body(detail.text_body.into());
     ui.set_detail_has_html(has_html);
@@ -261,7 +369,7 @@ fn load_mail_detail(
             mail_id,
             html: detail.html_body,
             allow_remote: false,
-            width: 720,
+            width: compute_render_width(ui),
         });
     } else {
         ui.set_render_in_progress(false);
@@ -302,6 +410,69 @@ fn main() -> anyhow::Result<()> {
         .collect();
     ui.set_preset_labels(ModelRc::new(VecModel::from(preset_labels)));
 
+    // 无边框窗口控制回调（拖动、8向拉伸、最小化、最大化、关到托盘）
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_start_window_drag(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.window().with_winit_window(|win| {
+                    let _ = win.drag_window();
+                });
+            }
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_start_window_resize(move |dir| {
+            let resize_dir = match dir.as_str() {
+                "n" => winit::window::ResizeDirection::North,
+                "s" => winit::window::ResizeDirection::South,
+                "e" => winit::window::ResizeDirection::East,
+                "w" => winit::window::ResizeDirection::West,
+                "nw" => winit::window::ResizeDirection::NorthWest,
+                "ne" => winit::window::ResizeDirection::NorthEast,
+                "sw" => winit::window::ResizeDirection::SouthWest,
+                "se" => winit::window::ResizeDirection::SouthEast,
+                _ => return,
+            };
+            if let Some(w) = ui_w.upgrade() {
+                w.window().with_winit_window(|win| {
+                    let _ = win.drag_resize_window(resize_dir);
+                });
+            }
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_minimize_window(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.window().set_minimized(true);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_toggle_maximize(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let next = !w.window().is_maximized();
+                w.window().set_maximized(next);
+                w.set_is_maximized(next);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_close_to_tray(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let _ = w.hide();
+            }
+        });
+    }
+
     // 后台 Tokio 引擎线程
     let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BgCommand>();
     let bg_store = Arc::clone(&store);
@@ -317,7 +488,6 @@ fn main() -> anyhow::Result<()> {
             .expect("初始化 Tokio 运行时失败");
 
         rt.block_on(async move {
-            // 定期 3 分钟后台同步
             let ticker_tx = bg_state_tx;
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(Duration::from_secs(180));
@@ -708,7 +878,7 @@ fn main() -> anyhow::Result<()> {
                         mail_id,
                         html: st.current_html.clone(),
                         allow_remote: st.allow_remote_images,
-                        width: 720,
+                        width: compute_render_width(&w),
                     });
                 }
             }
@@ -732,7 +902,7 @@ fn main() -> anyhow::Result<()> {
                         mail_id,
                         html: st.current_html.clone(),
                         allow_remote: true,
-                        width: 720,
+                        width: compute_render_width(&w),
                     });
                 }
             }
@@ -843,7 +1013,11 @@ fn main() -> anyhow::Result<()> {
             let password = w.get_form_password().to_string();
             let imap_host = w.get_form_imap_host().to_string().trim().to_string();
             let smtp_host = w.get_form_smtp_host().to_string().trim().to_string();
-            if email.is_empty() || password.is_empty() || imap_host.is_empty() || smtp_host.is_empty() {
+            if email.is_empty()
+                || password.is_empty()
+                || imap_host.is_empty()
+                || smtp_host.is_empty()
+            {
                 w.set_form_acct_status("请填写邮箱地址、授权码/密码和 IMAP/SMTP 服务器".into());
                 return;
             }
@@ -907,7 +1081,13 @@ fn main() -> anyhow::Result<()> {
         ui.on_open_reply(move || {
             if let Some(w) = ui_w.upgrade() {
                 state_c.lock().unwrap().compose_attachments.clear();
-                let from = w.get_detail_from().to_string();
+                let name = w.get_detail_sender_name().to_string();
+                let email = w.get_detail_sender_email().to_string();
+                let reply_to = if !email.is_empty() {
+                    email
+                } else {
+                    name.clone()
+                };
                 let subj = w.get_detail_subject().to_string();
                 let reply_subj = if subj.to_lowercase().starts_with("re:") {
                     subj
@@ -915,10 +1095,10 @@ fn main() -> anyhow::Result<()> {
                     format!("Re: {subj}")
                 };
                 let quoted = format!(
-                    "\n\n--- 原始邮件 ({from}) ---\n{}",
+                    "\n\n--- 原始邮件 ({name}) ---\n{}",
                     w.get_detail_text_body()
                 );
-                w.set_compose_to(from.into());
+                w.set_compose_to(reply_to.into());
                 w.set_compose_cc("".into());
                 w.set_compose_subject(reply_subj.into());
                 w.set_compose_body(quoted.into());
@@ -1012,7 +1192,8 @@ fn main() -> anyhow::Result<()> {
 
     // Windows 托盘常驻与关窗隐藏
     let tray_handle = tray::create_tray().ok();
-    ui.window().on_close_requested(move || CloseRequestResponse::HideWindow);
+    ui.window()
+        .on_close_requested(move || CloseRequestResponse::HideWindow);
 
     let tray_timer = Timer::default();
     if let Some(ref th) = tray_handle {
@@ -1037,7 +1218,21 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    // 同步原生窗口圆角、阴影、浅色主题、任务栏图标
     ui.show()?;
+    let (icon_rgba, icon_w, icon_h) = tray::envelope_icon_rgba();
+    ui.window().with_winit_window(|win| {
+        if let Ok(icon) = winit::window::Icon::from_rgba(icon_rgba, icon_w, icon_h) {
+            win.set_window_icon(Some(icon));
+        }
+        win.set_theme(Some(winit::window::Theme::Light));
+        #[cfg(target_os = "windows")]
+        {
+            win.set_undecorated_shadow(true);
+            win.set_corner_preference(CornerPreference::Round);
+        }
+    });
+
     slint::run_event_loop_until_quit()?;
     Ok(())
 }

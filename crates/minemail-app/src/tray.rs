@@ -56,8 +56,8 @@ pub fn show_new_mail_toast(title: &str, body: &str) {
     }
 }
 
-/// 生成 32x32 蓝色信封图标（无需外部 .ico 资源文件）
-fn build_envelope_icon() -> Result<Icon> {
+/// 生成 32x32 蓝色信封图标（供系统托盘与主窗口/任务栏共用，无需外部 .ico 文件）
+pub fn envelope_icon_rgba() -> (Vec<u8>, u32, u32) {
     let size = 32_usize;
     let mut rgba = vec![0_u8; size * size * 4];
 
@@ -71,7 +71,7 @@ fn build_envelope_icon() -> Result<Icon> {
         }
     };
 
-    // 蓝色圆角底板
+    // 蓝色圆角底板 (#2563eb)
     for y in 2..30 {
         for x in 2..30 {
             let corner = (x < 6 || x >= 26) && (y < 6 || y >= 26);
@@ -104,5 +104,10 @@ fn build_envelope_icon() -> Result<Icon> {
         set_px(&mut rgba, 23 - i, y + 1, 255, 255, 255, 255);
     }
 
-    Icon::from_rgba(rgba, size as u32, size as u32).map_err(Into::into)
+    (rgba, size as u32, size as u32)
+}
+
+fn build_envelope_icon() -> Result<Icon> {
+    let (rgba, w, h) = envelope_icon_rgba();
+    Icon::from_rgba(rgba, w, h).map_err(Into::into)
 }
