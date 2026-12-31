@@ -5,6 +5,7 @@ use anyhow::{Context, Result, anyhow};
 use async_imap::types::Flag;
 use futures_util::TryStreamExt;
 use rustls::pki_types::ServerName;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -14,51 +15,124 @@ use crate::models::{AccountConfig, SyncReport};
 use crate::storage::{FLAG_SEEN, FLAG_STARRED, MailStore};
 
 fn build_tls_connector() -> Result<TlsConnector> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| {
+            #[allow(deprecated)]
+            let p = rustls::crypto::ring::default_provider();
+            let _ = p.clone().install_default();
+            Arc::new(p)
+        });
+
     let mut root_store = rustls::RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder()
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .context("初始化 TLS 协议版本失败")?
         .with_root_certificates(root_store)
         .with_no_client_auth();
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
+async fn connect_tcp_maybe_proxy(host: &str, port: u16, proxy_url: &str) -> Result<TcpStream> {
+    let trimmed = proxy_url.trim();
+    if trimmed.is_empty() {
+        return TcpStream::connect((host, port))
+            .await
+            .with_context(|| format!("连接 IMAP 服务器 {host}:{port} 失败"));
+    }
+
+    let stripped = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let authority = stripped.split('/').next().unwrap_or(stripped).trim();
+    let (proxy_host, proxy_port) = authority
+        .rsplit_once(':')
+        .and_then(|(h, p)| p.parse::<u16>().ok().map(|pn| (h, pn)))
+        .ok_or_else(|| anyhow!("无效的 HTTP 代理地址：{proxy_url}（示例：http://127.0.0.1:7890）"))?;
+
+    let mut stream = TcpStream::connect((proxy_host, proxy_port))
+        .await
+        .with_context(|| format!("连接 HTTP 代理 {proxy_host}:{proxy_port} 失败"))?;
+
+    let req = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .context("向代理发送 CONNECT 请求失败")?;
+
+    let mut resp = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    while resp.len() < 4096 {
+        let n = stream
+            .read(&mut byte)
+            .await
+            .context("读取 HTTP 代理响应失败")?;
+        if n == 0 {
+            break;
+        }
+        resp.push(byte[0]);
+        if resp.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+
+    let header = String::from_utf8_lossy(&resp);
+    let first_line = header.lines().next().unwrap_or("");
+    if !first_line.contains(" 200") {
+        return Err(anyhow!(
+            "HTTP 代理隧道建立失败（{host}:{port}）：{first_line}"
+        ));
+    }
+
+    Ok(stream)
+}
+
 async fn connect_imap(
-    host: &str,
-    port: u16,
-    email: &str,
+    account: &AccountConfig,
     password: &str,
 ) -> Result<async_imap::Session<TlsStream<TcpStream>>> {
-    let tcp = TcpStream::connect((host, port))
-        .await
-        .with_context(|| format!("连接 IMAP 服务器 {host}:{port} 失败"))?;
+    let tcp =
+        connect_tcp_maybe_proxy(&account.imap_host, account.imap_port, &account.proxy_url).await?;
     let connector = build_tls_connector()?;
-    let server_name = ServerName::try_from(host.to_string())
-        .map_err(|_| anyhow!("无效的 IMAP 主机名: {host}"))?;
+    let server_name = ServerName::try_from(account.imap_host.clone())
+        .map_err(|_| anyhow!("无效的 IMAP 主机名: {}", account.imap_host))?;
     let tls = connector
         .connect(server_name, tcp)
         .await
         .context("IMAP TLS 握手失败")?;
     let client = async_imap::Client::new(tls);
-    let session = client
-        .login(email, password)
+
+    let login_user = if account.username.trim().is_empty() {
+        account.email.as_str()
+    } else {
+        account.username.trim()
+    };
+
+    let mut session = client
+        .login(login_user, password)
         .await
-        .map_err(|(e, _)| anyhow!("IMAP 登录失败（请检查授权码/密码）: {e}"))?;
+        .map_err(|(e, _)| anyhow!("IMAP 登录失败（请检查授权码/密码或用户名）: {e}"))?;
+
+    // 发送 RFC 2971 IMAP ID（网易 163/126 强制要求，其他服务不支持时安全忽略）
+    let _ = session
+        .id([
+            ("name", Some("MineMail")),
+            ("version", Some("0.1.0")),
+            ("vendor", Some("MineMail")),
+        ])
+        .await;
+
     Ok(session)
 }
 
 pub async fn test_connection(account: &AccountConfig, password: &str) -> Result<()> {
-    let mut session = connect_imap(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        password,
-    )
-    .await?;
+    let mut session = connect_imap(account, password).await?;
     session
         .select("INBOX")
         .await
-        .context("打开 INBOX 文件夹失败")?;
+        .context("打开 INBOX 文件夹失败（若为 163/126 请确认已在网页端开启 IMAP 服务）")?;
     let _ = session.logout().await;
     Ok(())
 }
@@ -70,13 +144,7 @@ pub async fn sync_account(
     attachments_root: &Path,
     max_recent: u32,
 ) -> Result<SyncReport> {
-    let mut session = connect_imap(
-        &account.imap_host,
-        account.imap_port,
-        &account.email,
-        password,
-    )
-    .await?;
+    let mut session = connect_imap(account, password).await?;
 
     let mut report = SyncReport::default();
     let folders_to_sync = detect_folders(&mut session).await;
@@ -188,7 +256,14 @@ pub async fn sync_account(
                         ));
                     }
 
-                    store.upsert_message(account.id, folder_id, uid, &parsed, flags, &saved_atts)?;
+                    store.upsert_message(
+                        account.id,
+                        folder_id,
+                        uid,
+                        &parsed,
+                        flags,
+                        &saved_atts,
+                    )?;
                     report.synced_count += 1;
                     if role == "inbox" && (flags & FLAG_SEEN) == 0 {
                         report.new_unread_count += 1;

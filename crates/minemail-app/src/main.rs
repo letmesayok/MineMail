@@ -11,7 +11,7 @@ use chrono::{DateTime, Local};
 use directories::ProjectDirs;
 use minemail_core::{
     AccountConfig, ComposeDraft, CredentialStore, EmailSummary, InboxCategory, MailStore,
-    builtin_presets, imap_sync, smtp_send,
+    builtin_presets, detect_system_http_proxy, find_preset, imap_sync, smtp_send,
 };
 use minemail_render::{RenderOptions, open_html_in_browser, render_html_to_rgba};
 #[cfg(target_os = "windows")]
@@ -24,6 +24,20 @@ use slint::{
 use tokio::sync::mpsc;
 
 slint::include_modules!();
+
+#[cfg(target_os = "windows")]
+fn trim_process_working_set() {
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(h: isize, min: usize, max: usize) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn trim_process_working_set() {}
 
 #[derive(Default)]
 struct ViewState {
@@ -221,6 +235,8 @@ fn refresh_ui_lists(ui: &MainWindow, store: &Arc<Mutex<MailStore>>, state: &View
             id: a.id as i32,
             name: a.name.clone().into(),
             email: a.email.clone().into(),
+            provider: a.provider.clone().into(),
+            is_demo: !a.enabled && a.credential_key == "demo",
             initial: avatar_initial(&a.name).into(),
             color: parse_hex_color(&a.color),
             selected: state.selected_account_id == Some(a.id),
@@ -403,14 +419,30 @@ fn main() -> anyhow::Result<()> {
     let ui = MainWindow::new()?;
     let ui_weak = ui.as_weak();
 
+    // 填充 4x2 邮箱品牌卡片网格
     let presets = builtin_presets();
-    let preset_labels: Vec<SharedString> = presets
+    let cards: Vec<ProviderCard> = presets
         .iter()
-        .map(|p| SharedString::from(p.display_name))
+        .map(|p| ProviderCard {
+            id: p.id.into(),
+            name: p.display_name.into(),
+            short_tag: p.short_tag.into(),
+            brand_color: parse_hex_color(p.brand_color),
+        })
         .collect();
-    ui.set_preset_labels(ModelRc::new(VecModel::from(preset_labels)));
+    let row1: Vec<ProviderCard> = cards.iter().take(4).cloned().collect();
+    let row2: Vec<ProviderCard> = cards.iter().skip(4).take(4).cloned().collect();
+    ui.set_provider_cards_row1(ModelRc::new(VecModel::from(row1)));
+    ui.set_provider_cards_row2(ModelRc::new(VecModel::from(row2)));
 
-    // 无边框窗口控制回调（拖动、8向拉伸、最小化、最大化、关到托盘）
+    // 后台轻量 Tokio 引擎线程（单工作线程 + 低阻塞线程上限以省内存）
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BgCommand>();
+    let bg_store = Arc::clone(&store);
+    let bg_ui = ui_weak.clone();
+    let bg_att_root = attachments_root.clone();
+    let bg_state_tx = bg_tx.clone();
+
+    // 无边框窗口控制回调
     {
         let ui_w = ui_weak.clone();
         ui.on_start_window_drag(move || {
@@ -468,21 +500,17 @@ fn main() -> anyhow::Result<()> {
         let ui_w = ui_weak.clone();
         ui.on_close_to_tray(move || {
             if let Some(w) = ui_w.upgrade() {
+                w.set_detail_html_image(Image::default());
                 let _ = w.hide();
+                trim_process_working_set();
             }
         });
     }
 
-    // 后台 Tokio 引擎线程
-    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel::<BgCommand>();
-    let bg_store = Arc::clone(&store);
-    let bg_ui = ui_weak.clone();
-    let bg_att_root = attachments_root.clone();
-    let bg_state_tx = bg_tx.clone();
-
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(1)
+            .max_blocking_threads(2)
             .enable_all()
             .build()
             .expect("初始化 Tokio 运行时失败");
@@ -759,7 +787,7 @@ fn main() -> anyhow::Result<()> {
         load_mail_detail(&ui, &store, &mut st, &bg_tx, id);
     }
 
-    // UI 回调绑定
+    // 业务回调
     {
         let ui_w = ui_weak.clone();
         let store_c = Arc::clone(&store);
@@ -959,38 +987,88 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // 添加账号弹窗回调
-    let apply_preset = {
-        let ui_w = ui_weak.clone();
-        move |idx: i32| {
-            let list = builtin_presets();
-            if let (Some(w), Some(p)) = (ui_w.upgrade(), list.get(idx as usize)) {
-                w.set_form_imap_host(p.imap_host.into());
-                w.set_form_imap_port(p.imap_port.to_string().into());
-                w.set_form_smtp_host(p.smtp_host.into());
-                w.set_form_smtp_port(p.smtp_port.to_string().into());
-                w.set_form_smtp_starttls(p.smtp_starttls);
-                w.set_form_preset_note(p.note.into());
-            }
-        }
-    };
-
+    // 两步品牌化添加账号弹窗回调
     {
         let ui_w = ui_weak.clone();
-        let ap = apply_preset.clone();
         ui.on_open_add_account(move || {
             if let Some(w) = ui_w.upgrade() {
+                w.set_add_acct_step(0);
                 w.set_form_acct_status("".into());
                 w.set_form_acct_busy(false);
                 w.set_show_add_account(true);
-                ap(w.get_preset_index());
             }
         });
     }
 
     {
-        let ap = apply_preset.clone();
-        ui.on_preset_changed(move |idx| ap(idx));
+        let ui_w = ui_weak.clone();
+        ui.on_choose_provider(move |provider_id| {
+            let Some(w) = ui_w.upgrade() else {
+                return;
+            };
+            let Some(p) = find_preset(&provider_id) else {
+                return;
+            };
+            w.set_form_provider_id(p.id.into());
+            w.set_form_provider_name(p.display_name.into());
+            w.set_form_auth_label(p.auth_label.into());
+            w.set_form_email_placeholder(p.email_placeholder.into());
+            w.set_form_setup_steps(p.setup_steps.into());
+            w.set_form_imap_host(p.imap_host.into());
+            w.set_form_imap_port(p.imap_port.to_string().into());
+            w.set_form_smtp_host(p.smtp_host.into());
+            w.set_form_smtp_port(p.smtp_port.to_string().into());
+            w.set_form_smtp_starttls(p.smtp_starttls);
+            w.set_form_username("".into());
+            w.set_form_password("".into());
+            w.set_form_acct_status("".into());
+            w.set_form_show_advanced(p.is_advanced_default);
+            w.set_form_show_proxy_inline(p.default_use_proxy);
+
+            if p.default_use_proxy {
+                let detected = detect_system_http_proxy().unwrap_or_default();
+                w.set_form_proxy_url(detected.into());
+            } else {
+                w.set_form_proxy_url("".into());
+            }
+
+            w.set_add_acct_step(1);
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_back_to_provider_picker(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.set_form_acct_status("".into());
+                w.set_add_acct_step(0);
+            }
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_toggle_advanced_settings(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.set_form_show_advanced(!w.get_form_show_advanced());
+            }
+        });
+    }
+
+    {
+        let ui_w = ui_weak.clone();
+        ui.on_toggle_smtp_starttls(move || {
+            if let Some(w) = ui_w.upgrade() {
+                let next = !w.get_form_smtp_starttls();
+                w.set_form_smtp_starttls(next);
+                let cur_port = w.get_form_smtp_port().to_string();
+                if next && cur_port == "465" {
+                    w.set_form_smtp_port("587".into());
+                } else if !next && cur_port == "587" {
+                    w.set_form_smtp_port("465".into());
+                }
+            }
+        });
     }
 
     {
@@ -1010,7 +1088,8 @@ fn main() -> anyhow::Result<()> {
                 return;
             };
             let email = w.get_form_email().to_string().trim().to_string();
-            let password = w.get_form_password().to_string();
+            let username = w.get_form_username().to_string().trim().to_string();
+            let password = w.get_form_password().to_string().replace(' ', "");
             let imap_host = w.get_form_imap_host().to_string().trim().to_string();
             let smtp_host = w.get_form_smtp_host().to_string().trim().to_string();
             if email.is_empty()
@@ -1023,6 +1102,10 @@ fn main() -> anyhow::Result<()> {
             }
             let imap_port = w.get_form_imap_port().parse::<u16>().unwrap_or(993);
             let smtp_port = w.get_form_smtp_port().parse::<u16>().unwrap_or(465);
+            let provider = w.get_form_provider_id().to_string();
+            let brand_color = find_preset(&provider)
+                .map(|p| p.brand_color.to_string())
+                .unwrap_or_else(|| "#0ea5e9".to_string());
             let name = {
                 let n = w.get_form_acct_name().to_string();
                 if n.trim().is_empty() {
@@ -1031,23 +1114,21 @@ fn main() -> anyhow::Result<()> {
                     n.trim().to_string()
                 }
             };
-            let presets = builtin_presets();
-            let provider = presets
-                .get(w.get_preset_index() as usize)
-                .map(|p| p.id.to_string())
-                .unwrap_or_else(|| "custom".to_string());
             let acct = AccountConfig {
                 id: 0,
                 name,
                 credential_key: format!("acct:{email}"),
                 email,
+                username,
                 provider,
                 imap_host,
                 imap_port,
+                imap_starttls: false,
                 smtp_host,
                 smtp_port,
                 smtp_starttls: w.get_form_smtp_starttls(),
-                color: "#0ea5e9".to_string(),
+                proxy_url: w.get_form_proxy_url().to_string().trim().to_string(),
+                color: brand_color,
                 enabled: true,
             };
             w.set_form_acct_busy(true);
@@ -1190,10 +1271,18 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Windows 托盘常驻与关窗隐藏
+    // Windows 托盘常驻与关窗释放图像缓冲 + 回收内存
     let tray_handle = tray::create_tray().ok();
-    ui.window()
-        .on_close_requested(move || CloseRequestResponse::HideWindow);
+    {
+        let ui_w = ui_weak.clone();
+        ui.window().on_close_requested(move || {
+            if let Some(w) = ui_w.upgrade() {
+                w.set_detail_html_image(Image::default());
+            }
+            trim_process_working_set();
+            CloseRequestResponse::HideWindow
+        });
+    }
 
     let tray_timer = Timer::default();
     if let Some(ref th) = tray_handle {
@@ -1201,6 +1290,7 @@ fn main() -> anyhow::Result<()> {
         let sync_id = th.sync_id.clone();
         let quit_id = th.quit_id.clone();
         let ui_w = ui_weak.clone();
+        let state_c = Rc::clone(&state);
         let tx = bg_tx.clone();
 
         tray_timer.start(TimerMode::Repeated, Duration::from_millis(200), move || {
@@ -1208,6 +1298,19 @@ fn main() -> anyhow::Result<()> {
                 if ev.id == show_id {
                     if let Some(w) = ui_w.upgrade() {
                         let _ = w.show();
+                        let st = state_c.lock().unwrap();
+                        if st.show_html_mode
+                            && let Some(mail_id) = st.selected_mail_id
+                            && !st.current_html.trim().is_empty()
+                        {
+                            w.set_render_in_progress(true);
+                            let _ = tx.send(BgCommand::RenderHtml {
+                                mail_id,
+                                html: st.current_html.clone(),
+                                allow_remote: st.allow_remote_images,
+                                width: compute_render_width(&w),
+                            });
+                        }
                     }
                 } else if ev.id == sync_id {
                     let _ = tx.send(BgCommand::SyncAll);
@@ -1217,6 +1320,12 @@ fn main() -> anyhow::Result<()> {
             }
         });
     }
+
+    // 启动稳定后回收初始化临时内存
+    let trim_timer = Timer::default();
+    trim_timer.start(TimerMode::SingleShot, Duration::from_millis(1500), move || {
+        trim_process_working_set();
+    });
 
     // 同步原生窗口圆角、阴影、浅色主题、任务栏图标
     ui.show()?;

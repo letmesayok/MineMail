@@ -8,7 +8,7 @@ pub mod storage;
 
 pub use credentials::CredentialStore;
 pub use models::*;
-pub use providers::{builtin_presets, find_preset};
+pub use providers::{builtin_presets, detect_system_http_proxy, find_preset};
 pub use storage::{FLAG_SEEN, FLAG_STARRED, MailStore};
 
 #[cfg(test)]
@@ -32,13 +32,29 @@ mod tests {
             let p = presets.iter().find(|x| x.id == id).expect("preset missing");
             assert_eq!(p.imap_port, 993);
             assert!(p.smtp_port == 465 || p.smtp_port == 587);
+            assert!(!p.brand_color.is_empty());
+            assert!(!p.auth_label.is_empty());
+            assert!(!p.setup_steps.is_empty());
         }
+
+        assert!(find_preset("netease_163").unwrap().needs_imap_id);
+        assert!(find_preset("netease_126").unwrap().needs_imap_id);
+        assert!(find_preset("gmail").unwrap().default_use_proxy);
+        assert!(find_preset("outlook").unwrap().smtp_starttls);
+        assert!(find_preset("custom").unwrap().is_advanced_default);
     }
 
     #[test]
     fn test_chinese_fts5_search() {
         let store = MailStore::open_in_memory().unwrap();
         store.seed_demo_data_if_empty().unwrap();
+
+        // 单字中文检索
+        let hits = store
+            .list_messages(None, None, false, InboxCategory::All, "票", 20)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].category, InboxCategory::Invoice);
 
         // 搜主题中文关键词
         let hits = store
@@ -47,18 +63,23 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert!(hits[0].subject.contains("k8s-worker-03"));
 
-        // 搜正文中文关键词
+        // 搜任意中文子串（Bigram 召回）
+        let hits = store
+            .list_messages(None, None, false, InboxCategory::All, "服务费", 20)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+
+        // 搜 HTML 正文中文关键词
         let hits = store
             .list_messages(None, None, false, InboxCategory::All, "慢查询", 20)
             .unwrap();
         assert_eq!(hits.len(), 2);
 
-        // 搜附件文件名中文关键词
+        // 搜英文与数字
         let hits = store
-            .list_messages(None, None, false, InboxCategory::All, "云服务费电子发票", 20)
+            .list_messages(None, None, false, InboxCategory::All, "k8s-worker-03", 20)
             .unwrap();
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].category, InboxCategory::Invoice);
 
         // 按分类筛选
         let alerts = store

@@ -78,7 +78,12 @@ pub async fn send_email(
         builder.multipart(mp).context("构建带附件邮件失败")?
     };
 
-    let creds = Credentials::new(account.email.clone(), password.to_string());
+    let login_user = if account.username.trim().is_empty() {
+        account.email.clone()
+    } else {
+        account.username.trim().to_string()
+    };
+    let creds = Credentials::new(login_user, password.to_string());
     let mailer = if account.smtp_starttls {
         AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&account.smtp_host)
             .with_context(|| format!("初始化 SMTP STARTTLS 失败: {}", account.smtp_host))?

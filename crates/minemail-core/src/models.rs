@@ -47,12 +47,21 @@ impl InboxCategory {
 pub struct ProviderPreset {
     pub id: &'static str,
     pub display_name: &'static str,
+    pub short_tag: &'static str,
+    pub brand_color: &'static str,
+    pub brand_mark: &'static str,
+    pub auth_label: &'static str,
+    pub email_placeholder: &'static str,
+    pub setup_steps: &'static str,
+    pub is_advanced_default: bool,
+    pub needs_imap_id: bool,
+    pub default_use_proxy: bool,
     pub imap_host: &'static str,
     pub imap_port: u16,
+    pub imap_starttls: bool,
     pub smtp_host: &'static str,
     pub smtp_port: u16,
     pub smtp_starttls: bool,
-    pub note: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,12 +69,17 @@ pub struct AccountConfig {
     pub id: i64,
     pub name: String,
     pub email: String,
+    /// 可选：独立登录用户名（留空时默认使用 email）
+    pub username: String,
     pub provider: String,
     pub imap_host: String,
     pub imap_port: u16,
+    pub imap_starttls: bool,
     pub smtp_host: String,
     pub smtp_port: u16,
     pub smtp_starttls: bool,
+    /// 可选：HTTP CONNECT 代理地址（例如 http://127.0.0.1:7890）
+    pub proxy_url: String,
     pub credential_key: String,
     pub color: String,
     pub enabled: bool,

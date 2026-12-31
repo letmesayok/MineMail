@@ -4,9 +4,18 @@ export struct AccountItem {
     id: int,
     name: string,
     email: string,
+    provider: string,
+    is_demo: bool,
     initial: string,
     color: color,
     selected: bool,
+}
+
+export struct ProviderCard {
+    id: string,
+    name: string,
+    short_tag: string,
+    brand_color: color,
 }
 
 export struct FolderItem {
@@ -56,6 +65,184 @@ component VecIcon inherits Path {
     stroke-line-cap: round;
     stroke-line-join: round;
     fill: transparent;
+}
+
+// 8 大邮箱品牌矢量 Logo（纯矢量绘制，无外部 PNG 依赖）
+component ProviderLogo inherits Rectangle {
+    in property <string> provider-id: "custom";
+    in property <length> badge-size: 32px;
+
+    width: root.badge-size;
+    height: root.badge-size;
+    border-radius: root.badge-size * 0.25;
+    border-width: root.provider-id == "gmail" ? 1px : 0px;
+    border-color: #e2e8f0;
+    background:
+        root.provider-id == "exmail_qq" ? #0082EF :
+        root.provider-id == "qq" ? #12B7F5 :
+        root.provider-id == "netease_163" ? #D43C33 :
+        root.provider-id == "netease_126" ? #16A34A :
+        root.provider-id == "aliyun_exmail" ? #FF6A00 :
+        root.provider-id == "gmail" ? #FFFFFF :
+        root.provider-id == "outlook" ? #0078D4 :
+        #475569;
+
+    // 企业微信 / 腾讯企业邮：蓝色底 + 白色信封与协同圆点
+    if root.provider-id == "exmail_qq": Rectangle {
+        width: 100%;
+        height: 100%;
+        VecIcon {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            icon-size: root.badge-size * 0.62;
+            stroke-color: #ffffff;
+            stroke-width: 2px;
+            commands: "M3 7h18v10H3zM3 7l9 6 9-6";
+        }
+        Rectangle {
+            width: root.badge-size * 0.2;
+            height: root.badge-size * 0.2;
+            x: root.badge-size * 0.68;
+            y: root.badge-size * 0.14;
+            border-radius: self.width / 2;
+            background: #22C55E;
+            border-width: 1px;
+            border-color: #0082EF;
+        }
+    }
+
+    // QQ 邮箱：天蓝底 + 粗体 QQ + 暖黄弧线
+    if root.provider-id == "qq": Rectangle {
+        width: 100%;
+        height: 100%;
+        Text {
+            y: -1px;
+            text: "QQ";
+            font-size: root.badge-size * 0.36;
+            font-weight: 800;
+            color: #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: root.badge-size * 0.24;
+            y: root.badge-size * 0.72;
+            width: root.badge-size * 0.52;
+            height: 2.5px;
+            border-radius: 1.25px;
+            background: #FACC15;
+        }
+    }
+
+    // 网易 163：网易红 + 163
+    if root.provider-id == "netease_163": Text {
+        text: "163";
+        font-size: root.badge-size * 0.34;
+        font-weight: 800;
+        color: #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // 网易 126：网易绿 + 126
+    if root.provider-id == "netease_126": Text {
+        text: "126";
+        font-size: root.badge-size * 0.34;
+        font-weight: 800;
+        color: #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // 阿里企业邮：阿里云橙 + 标志性 [-] 括号云
+    if root.provider-id == "aliyun_exmail": VecIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-size: root.badge-size * 0.7;
+        stroke-color: #ffffff;
+        stroke-width: 2.2px;
+        commands: "M7 7H4v10h3M17 7h3v10h-3M9 12h6";
+    }
+
+    // Gmail：白底 + 标志性红/蓝/黄/绿 M 信封
+    if root.provider-id == "gmail": Rectangle {
+        width: 100%;
+        height: 100%;
+        Path {
+            width: root.badge-size * 0.66;
+            height: root.badge-size * 0.66;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: #EA4335;
+            stroke-width: 2.8px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            fill: transparent;
+            commands: "M3 18V7l9 6.5L21 7v11";
+        }
+        Rectangle {
+            x: root.badge-size * 0.16;
+            y: root.badge-size * 0.56;
+            width: 3px;
+            height: root.badge-size * 0.22;
+            border-radius: 1.5px;
+            background: #4285F4;
+        }
+        Rectangle {
+            x: root.badge-size * 0.75;
+            y: root.badge-size * 0.56;
+            width: 3px;
+            height: root.badge-size * 0.22;
+            border-radius: 1.5px;
+            background: #34A853;
+        }
+    }
+
+    // Outlook / M365：微软蓝 + 四宫格徽标
+    if root.provider-id == "outlook": Rectangle {
+        width: root.badge-size * 0.52;
+        height: root.badge-size * 0.52;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        Rectangle {
+            x: 0px; y: 0px;
+            width: parent.width * 0.45; height: parent.height * 0.45;
+            border-radius: 1.5px;
+            background: #ffffff;
+        }
+        Rectangle {
+            x: parent.width * 0.55; y: 0px;
+            width: parent.width * 0.45; height: parent.height * 0.45;
+            border-radius: 1.5px;
+            background: #93C5FD;
+        }
+        Rectangle {
+            x: 0px; y: parent.height * 0.55;
+            width: parent.width * 0.45; height: parent.height * 0.45;
+            border-radius: 1.5px;
+            background: #BFDBFE;
+        }
+        Rectangle {
+            x: parent.width * 0.55; y: parent.height * 0.55;
+            width: parent.width * 0.45; height: parent.height * 0.45;
+            border-radius: 1.5px;
+            background: #ffffff;
+        }
+    }
+
+    // 自定义 IMAP / SMTP：深灰蓝 + 服务器图标
+    if root.provider-id == "custom": VecIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        icon-size: root.badge-size * 0.58;
+        stroke-color: #ffffff;
+        stroke-width: 1.9px;
+        commands: "M4 6h16v4H4zM4 14h16v4H4zM8 8h.01M8 16h.01";
+    }
 }
 
 component PrimaryBtn inherits Rectangle {
@@ -264,19 +451,28 @@ export component MainWindow inherits Window {
     in-out property <bool> render_in_progress: false;
     in-out property <[AttachmentItem]> detail_attachments: [];
 
-    // 添加账号弹窗
+    // 两步品牌化添加账号弹窗
     in-out property <bool> show_add_account: false;
-    in-out property <[string]> preset_labels: [];
-    in-out property <int> preset_index: 0;
+    in-out property <int> add_acct_step: 0; // 0=选择品牌卡片网格 1=自适应配置表单
+    in-out property <[ProviderCard]> provider_cards_row1: [];
+    in-out property <[ProviderCard]> provider_cards_row2: [];
+    in-out property <string> form_provider_id: "exmail_qq";
+    in-out property <string> form_provider_name: "";
+    in-out property <string> form_auth_label: "授权码/密码";
+    in-out property <string> form_email_placeholder: "name@company.com";
+    in-out property <string> form_setup_steps: "";
+    in-out property <bool> form_show_proxy_inline: false;
+    in-out property <bool> form_show_advanced: false;
     in-out property <string> form_acct_name: "";
     in-out property <string> form_email: "";
+    in-out property <string> form_username: "";
     in-out property <string> form_password: "";
     in-out property <string> form_imap_host: "";
     in-out property <string> form_imap_port: "993";
     in-out property <string> form_smtp_host: "";
     in-out property <string> form_smtp_port: "465";
     in-out property <bool> form_smtp_starttls: false;
-    in-out property <string> form_preset_note: "";
+    in-out property <string> form_proxy_url: "";
     in-out property <string> form_acct_status: "";
     in-out property <bool> form_acct_busy: false;
 
@@ -313,7 +509,10 @@ export component MainWindow inherits Window {
     callback open-attachment(int);
 
     callback open-add-account();
-    callback preset-changed(int);
+    callback choose-provider(string);
+    callback back-to-provider-picker();
+    callback toggle-advanced-settings();
+    callback toggle-smtp-starttls();
     callback submit-add-account();
     callback close-add-account();
 
@@ -342,7 +541,6 @@ export component MainWindow inherits Window {
                 height: 44px;
                 background: #f8fafc;
 
-                // 底层拖动层（空白区域可拖动，双击最大化/还原）
                 TouchArea {
                     pointer-event(ev) => {
                         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
@@ -355,7 +553,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 0px;
 
-                    // 品牌区（与左栏对齐 228px）
+                    // 品牌区（228px）
                     Rectangle {
                         width: 228px;
                         height: 44px;
@@ -374,7 +572,6 @@ export component MainWindow inherits Window {
                             spacing: 9px;
                             alignment: start;
 
-                            // 矢量信封 Brand Logo
                             Rectangle {
                                 width: 22px;
                                 height: 22px;
@@ -409,7 +606,6 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         alignment: start;
 
-                        // 搜索胶囊
                         search-pill := Rectangle {
                             width: 400px;
                             height: 30px;
@@ -481,7 +677,6 @@ export component MainWindow inherits Window {
                             clicked => { root.trigger-sync(); }
                         }
 
-                        // 留白区域可拖动窗口
                         Rectangle {
                             horizontal-stretch: 1;
                             height: 44px;
@@ -517,7 +712,6 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // 顶栏底部分割线
                 Rectangle {
                     y: parent.height - 1px;
                     width: 100%;
@@ -567,7 +761,6 @@ export component MainWindow inherits Window {
                                 ? #e8f0fe
                                 : (f-ta.has-hover ? #edf2f7 : transparent);
 
-                            // 左侧选中蓝条
                             if folder.selected: Rectangle {
                                 x: 0px;
                                 y: 8px;
@@ -692,7 +885,7 @@ export component MainWindow inherits Window {
                                 spacing: 9px;
                                 alignment: start;
 
-                                Rectangle {
+                                if acct.is_demo: Rectangle {
                                     width: 28px;
                                     height: 28px;
                                     y: 10px;
@@ -706,6 +899,12 @@ export component MainWindow inherits Window {
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
+                                }
+
+                                if !acct.is_demo: ProviderLogo {
+                                    y: 10px;
+                                    badge-size: 28px;
+                                    provider-id: acct.provider;
                                 }
 
                                 VerticalLayout {
@@ -756,7 +955,6 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // 右边细分割线
                     Rectangle {
                         x: parent.width - 1px;
                         width: 1px;
@@ -773,7 +971,6 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         spacing: 0px;
 
-                        // Split Inbox 分段控件
                         Rectangle {
                             height: 48px;
                             background: #ffffff;
@@ -823,7 +1020,6 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // 邮件滚动列表（无厚重卡片边框，现代分割线风格）
                         ScrollView {
                             vertical-stretch: 1;
                             VerticalLayout {
@@ -855,7 +1051,6 @@ export component MainWindow inherits Window {
                                         ? #eff6ff
                                         : (m-ta.has-hover ? #f8fafc : #ffffff);
 
-                                    // 左侧选中指示条
                                     if mail.selected: Rectangle {
                                         x: 0px;
                                         y: 0px;
@@ -876,7 +1071,6 @@ export component MainWindow inherits Window {
                                         padding-bottom: 12px;
                                         spacing: 11px;
 
-                                        // 圆形发件人首字头像 + 未读蓝点徽标
                                         Rectangle {
                                             width: 34px;
                                             height: 34px;
@@ -981,7 +1175,6 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    // 底部细分割线
                                     Rectangle {
                                         x: 59px;
                                         y: parent.height - 1px;
@@ -994,7 +1187,6 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // 右边细分割线
                     Rectangle {
                         x: parent.width - 1px;
                         width: 1px;
@@ -1030,7 +1222,6 @@ export component MainWindow inherits Window {
                     if root.has_selection: VerticalLayout {
                         spacing: 0px;
 
-                        // 顶部清爽操作栏（48px）
                         Rectangle {
                             height: 48px;
                             background: #ffffff;
@@ -1085,7 +1276,6 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // 邮件标题与发件人信息（开放无框，与正文 28px 齐平）
                         VerticalLayout {
                             padding-left: 28px;
                             padding-right: 28px;
@@ -1162,7 +1352,6 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // 附件胶囊列表
                             if root.detail_attachments.length > 0: HorizontalLayout {
                                 spacing: 8px;
                                 alignment: start;
@@ -1205,7 +1394,6 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // 追踪图片拦截提示
                             if root.show_html_mode && root.detail_has_html && root.blocked_images_count > 0 && !root.allow_remote_images: Rectangle {
                                 height: 34px;
                                 border-radius: 7px;
@@ -1235,7 +1423,6 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // 正文顶部分割线
                         Rectangle {
                             x: 28px;
                             width: parent.width - 56px;
@@ -1243,7 +1430,6 @@ export component MainWindow inherits Window {
                             background: #eef2f6;
                         }
 
-                        // 正文滚动区（无缝铺开，无外框套盒子）
                         Rectangle {
                             vertical-stretch: 1;
                             background: #ffffff;
@@ -1287,9 +1473,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        // =====================================
-        // 无边框窗口 8 方向隐形拉伸热区（非最大化时启用）
-        // =====================================
+        // 无边框窗口 8 方向隐形拉伸热区
         if !root.is_maximized: TouchArea {
             x: 6px; y: 0px; width: parent.width - 12px; height: 5px;
             mouse-cursor: ns-resize;
@@ -1365,7 +1549,7 @@ export component MainWindow inherits Window {
     }
 
     // =====================================
-    // 弹窗：添加账号
+    // 弹窗：两步品牌化添加账号
     // =====================================
     if root.show_add_account: Rectangle {
         width: 100%;
@@ -1374,8 +1558,8 @@ export component MainWindow inherits Window {
         TouchArea {}
 
         Rectangle {
-            width: 500px;
-            height: 500px;
+            width: 590px;
+            height: root.add_acct_step == 0 ? 395px : (root.form_show_advanced ? 610px : (root.form_show_proxy_inline ? 495px : 445px));
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             border-radius: 12px;
@@ -1386,14 +1570,15 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 spacing: 0px;
 
+                // 标题栏
                 HorizontalLayout {
                     padding-left: 22px;
-                    padding-right: 16px;
-                    padding-top: 16px;
-                    padding-bottom: 14px;
+                    padding-right: 14px;
+                    padding-top: 15px;
+                    padding-bottom: 13px;
                     alignment: space-between;
                     Text {
-                        text: "添加邮箱账号";
+                        text: root.add_acct_step == 0 ? "选择要添加的邮箱" : "配置邮箱账号";
                         font-size: 16px;
                         font-weight: 700;
                         color: #0f172a;
@@ -1408,59 +1593,257 @@ export component MainWindow inherits Window {
                 }
                 Rectangle { height: 1px; background: #eef2f6; }
 
-                VerticalLayout {
+                // Step 0：4x2 邮箱品牌卡片选择网格
+                if root.add_acct_step == 0: VerticalLayout {
                     vertical-stretch: 1;
                     padding: 22px;
-                    spacing: 11px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "请选择邮箱服务商，系统将自动填入最佳协议参数并给出对应授权码指引";
+                        font-size: 12px;
+                        color: #64748b;
+                    }
 
                     HorizontalLayout {
                         spacing: 10px;
-                        Text { text: "邮箱预设"; width: 76px; font-size: 13px; color: #334155; vertical-alignment: center; }
-                        ComboBox {
+                        for p in root.provider_cards_row1: Rectangle {
                             horizontal-stretch: 1;
-                            model: root.preset_labels;
-                            current-index <=> root.preset_index;
-                            selected(_) => { root.preset-changed(root.preset_index); }
+                            height: 112px;
+                            border-radius: 10px;
+                            background: p-ta1.has-hover ? #eff6ff : #f8fafc;
+                            border-width: 1px;
+                            border-color: p-ta1.has-hover ? #3b82f6 : #e2e8f0;
+
+                            p-ta1 := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.choose-provider(p.id); }
+                            }
+
+                            VerticalLayout {
+                                padding: 12px;
+                                alignment: center;
+                                spacing: 7px;
+
+                                ProviderLogo {
+                                    x: (parent.width - self.width) / 2;
+                                    badge-size: 38px;
+                                    provider-id: p.id;
+                                }
+                                Text {
+                                    text: p.name;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #0f172a;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: p.short_tag;
+                                    font-size: 10px;
+                                    color: #64748b;
+                                    horizontal-alignment: center;
+                                }
+                            }
                         }
                     }
 
-                    if root.form_preset_note != "": Text {
-                        text: root.form_preset_note;
-                        font-size: 11px;
-                        color: #2563eb;
-                        wrap: word-wrap;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for p in root.provider_cards_row2: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 112px;
+                            border-radius: 10px;
+                            background: p-ta2.has-hover ? #eff6ff : #f8fafc;
+                            border-width: 1px;
+                            border-color: p-ta2.has-hover ? #3b82f6 : #e2e8f0;
+
+                            p-ta2 := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.choose-provider(p.id); }
+                            }
+
+                            VerticalLayout {
+                                padding: 12px;
+                                alignment: center;
+                                spacing: 7px;
+
+                                ProviderLogo {
+                                    x: (parent.width - self.width) / 2;
+                                    badge-size: 38px;
+                                    provider-id: p.id;
+                                }
+                                Text {
+                                    text: p.name;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: #0f172a;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: p.short_tag;
+                                    font-size: 10px;
+                                    color: #64748b;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step 1：按邮箱类型自适应简繁表单
+                if root.add_acct_step == 1: VerticalLayout {
+                    vertical-stretch: 1;
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-top: 16px;
+                    padding-bottom: 12px;
+                    spacing: 10px;
+
+                    // 已选品牌摘要条
+                    HorizontalLayout {
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ProviderLogo {
+                                badge-size: 30px;
+                                provider-id: root.form_provider_id;
+                            }
+                            Text {
+                                text: root.form_provider_name;
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: #0f172a;
+                                vertical-alignment: center;
+                            }
+                        }
+                        GhostBtn {
+                            height: 26px;
+                            text: "← 更换邮箱类型";
+                            clicked => { root.back-to-provider-picker(); }
+                        }
+                    }
+
+                    // 专属步骤引导卡片
+                    Rectangle {
+                        border-radius: 8px;
+                        background: #f0f7ff;
+                        border-width: 1px;
+                        border-color: #bfdbfe;
+                        VerticalLayout {
+                            padding: 10px;
+                            Text {
+                                text: root.form_setup_steps;
+                                font-size: 11px;
+                                color: #1e40af;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
 
                     HorizontalLayout {
                         spacing: 10px;
-                        Text { text: "显示名称"; width: 76px; font-size: 13px; color: #334155; vertical-alignment: center; }
+                        Text { text: "邮箱地址"; width: 108px; font-size: 12px; color: #334155; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.form_email; placeholder-text: root.form_email_placeholder; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: root.form_auth_label; width: 108px; font-size: 12px; color: #334155; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; input-type: password; text <=> root.form_password; placeholder-text: "仅加密存入 Windows 凭据管理器"; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "显示名称（可选）"; width: 108px; font-size: 12px; color: #334155; vertical-alignment: center; }
                         LineEdit { horizontal-stretch: 1; text <=> root.form_acct_name; placeholder-text: "例如：工作邮箱"; }
                     }
 
-                    HorizontalLayout {
+                    // Gmail 等需要代理的邮箱直接外置代理框
+                    if root.form_show_proxy_inline: HorizontalLayout {
                         spacing: 10px;
-                        Text { text: "邮箱地址"; width: 76px; font-size: 13px; color: #334155; vertical-alignment: center; }
-                        LineEdit { horizontal-stretch: 1; text <=> root.form_email; placeholder-text: "name@company.com"; }
+                        Text { text: "HTTP 代理（可选）"; width: 108px; font-size: 12px; color: #334155; vertical-alignment: center; }
+                        LineEdit { horizontal-stretch: 1; text <=> root.form_proxy_url; placeholder-text: "直连可留空，示例：http://127.0.0.1:7890"; }
                     }
 
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Text { text: "授权码/密码"; width: 76px; font-size: 13px; color: #334155; vertical-alignment: center; }
-                        LineEdit { horizontal-stretch: 1; input-type: password; text <=> root.form_password; placeholder-text: "仅存入 Windows 凭据管理器"; }
+                    // 可折叠高级服务器设置（预设默认收起，自定义默认展开）
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        background: adv-ta.has-hover ? #f1f5f9 : transparent;
+                        adv-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-advanced-settings(); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            alignment: space-between;
+                            Text {
+                                text: (root.form_show_advanced ? "▾ " : "▸ ") + "高级服务器设置（IMAP / SMTP / 代理）";
+                                font-size: 12px;
+                                font-weight: 600;
+                                color: #475569;
+                                vertical-alignment: center;
+                            }
+                            if !root.form_show_advanced && root.form_imap_host != "": Text {
+                                text: root.form_imap_host + ":" + root.form_imap_port + " · " + root.form_smtp_host + ":" + root.form_smtp_port;
+                                font-size: 10px;
+                                color: #94a3b8;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
 
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Text { text: "IMAP"; width: 76px; font-size: 13px; color: #334155; vertical-alignment: center; }
-                        LineEdit { horizontal-stretch: 1; text <=> root.form_imap_host; placeholder-text: "imap.example.com"; }
-                        LineEdit { width: 72px; text <=> root.form_imap_port; }
-                    }
+                    if root.form_show_advanced: VerticalLayout {
+                        spacing: 8px;
 
-                    HorizontalLayout {
-                        spacing: 10px;
-                        Text { text: "SMTP"; width: 76px; font-size: 13px; color: #334155; vertical-alignment: center; }
-                        LineEdit { horizontal-stretch: 1; text <=> root.form_smtp_host; placeholder-text: "smtp.example.com"; }
-                        LineEdit { width: 72px; text <=> root.form_smtp_port; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "登录用户名"; width: 108px; font-size: 12px; color: #475569; vertical-alignment: center; }
+                            LineEdit { horizontal-stretch: 1; text <=> root.form_username; placeholder-text: "留空时默认与邮箱地址相同"; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "IMAP 服务器"; width: 108px; font-size: 12px; color: #475569; vertical-alignment: center; }
+                            LineEdit { horizontal-stretch: 1; text <=> root.form_imap_host; placeholder-text: "imap.example.com"; }
+                            LineEdit { width: 68px; text <=> root.form_imap_port; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "SMTP 服务器"; width: 108px; font-size: 12px; color: #475569; vertical-alignment: center; }
+                            LineEdit { horizontal-stretch: 1; text <=> root.form_smtp_host; placeholder-text: "smtp.example.com"; }
+                            LineEdit { width: 68px; text <=> root.form_smtp_port; }
+                            Rectangle {
+                                width: 82px;
+                                height: 30px;
+                                border-radius: 6px;
+                                background: root.form_smtp_starttls ? #dbeafe : #f1f5f9;
+                                border-width: 1px;
+                                border-color: root.form_smtp_starttls ? #60a5fa : #e2e8f0;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-smtp-starttls(); }
+                                }
+                                Text {
+                                    text: root.form_smtp_starttls ? "STARTTLS" : "SSL 直连";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.form_smtp_starttls ? #1d4ed8 : #475569;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if !root.form_show_proxy_inline: HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: "HTTP 代理（可选）"; width: 108px; font-size: 12px; color: #475569; vertical-alignment: center; }
+                            LineEdit { horizontal-stretch: 1; text <=> root.form_proxy_url; placeholder-text: "直连可留空，示例：http://127.0.0.1:7890"; }
+                        }
                     }
 
                     if root.form_acct_status != "": Text {
@@ -1475,16 +1858,22 @@ export component MainWindow inherits Window {
 
                 Rectangle { height: 1px; background: #eef2f6; }
                 HorizontalLayout {
-                    padding: 14px;
+                    padding: 13px;
                     padding-right: 22px;
                     alignment: end;
                     spacing: 10px;
                     OutlineBtn {
-                        text: "取消";
+                        text: root.add_acct_step == 0 ? "取消" : "上一步";
                         enabled: !root.form_acct_busy;
-                        clicked => { root.close-add-account(); }
+                        clicked => {
+                            if (root.add_acct_step == 0) {
+                                root.close-add-account();
+                            } else {
+                                root.back-to-provider-picker();
+                            }
+                        }
                     }
-                    PrimaryBtn {
+                    if root.add_acct_step == 1: PrimaryBtn {
                         height: 32px;
                         text: root.form_acct_busy ? "连接测试中…" : "测试并保存";
                         enabled: !root.form_acct_busy;

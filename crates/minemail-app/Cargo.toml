@@ -10,7 +10,7 @@ directories = "6"
 minemail-core = { path = "../minemail-core" }
 minemail-render = { path = "../minemail-render" }
 rfd = "0.15"
-slint = { version = "1.19.1", features = ["unstable-winit-030"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2", "unstable-winit-030"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"

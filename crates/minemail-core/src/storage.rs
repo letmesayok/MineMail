@@ -2,7 +2,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use jieba_rs::Jieba;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::mime::{classify_category, strip_html_to_text};
@@ -12,10 +11,10 @@ use crate::models::{
 
 pub const FLAG_SEEN: i64 = 1;
 pub const FLAG_STARRED: i64 = 2;
+const FTS_SCHEMA_VERSION: i64 = 2;
 
 pub struct MailStore {
     conn: Connection,
-    jieba: Jieba,
 }
 
 impl MailStore {
@@ -24,20 +23,14 @@ impl MailStore {
             std::fs::create_dir_all(parent).context("创建数据库目录失败")?;
         }
         let conn = Connection::open(path).context("打开 SQLite 数据库失败")?;
-        let store = Self {
-            conn,
-            jieba: Jieba::new(),
-        };
+        let store = Self { conn };
         store.init_schema()?;
         Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().context("打开内存 SQLite 数据库失败")?;
-        let store = Self {
-            conn,
-            jieba: Jieba::new(),
-        };
+        let store = Self { conn };
         store.init_schema()?;
         Ok(store)
     }
@@ -53,12 +46,15 @@ impl MailStore {
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE,
+                    username TEXT NOT NULL DEFAULT '',
                     provider TEXT NOT NULL,
                     imap_host TEXT NOT NULL,
                     imap_port INTEGER NOT NULL,
+                    imap_starttls INTEGER NOT NULL DEFAULT 0,
                     smtp_host TEXT NOT NULL,
                     smtp_port INTEGER NOT NULL,
                     smtp_starttls INTEGER NOT NULL DEFAULT 0,
+                    proxy_url TEXT NOT NULL DEFAULT '',
                     credential_key TEXT NOT NULL,
                     color TEXT NOT NULL DEFAULT '#2563eb',
                     enabled INTEGER NOT NULL DEFAULT 1
@@ -106,6 +102,7 @@ impl MailStore {
                     from_seg,
                     attachments_seg,
                     content='',
+                    contentless_delete=1,
                     tokenize='unicode61'
                 );
 
@@ -133,46 +130,116 @@ impl MailStore {
                 ",
             )
             .context("初始化数据库表结构失败")?;
+
+        // 兼容升级旧版 accounts 表（忽略已存在列报错）
+        let _ = self
+            .conn
+            .execute("ALTER TABLE accounts ADD COLUMN username TEXT NOT NULL DEFAULT ''", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE accounts ADD COLUMN imap_starttls INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = self
+            .conn
+            .execute("ALTER TABLE accounts ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''", []);
+
+        // 若从旧版 jieba 索引升级，重建为零内存开销的 CJK Bigram FTS5 索引
+        let user_ver: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if user_ver < FTS_SCHEMA_VERSION {
+            self.rebuild_fts_index()?;
+            self.conn
+                .execute_batch(&format!("PRAGMA user_version = {FTS_SCHEMA_VERSION};"))?;
+        }
+
         Ok(())
     }
 
-    fn segment_chinese(&self, text: &str) -> String {
-        if text.trim().is_empty() {
-            return String::new();
+    fn rebuild_fts_index(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "
+            DROP TABLE IF EXISTS messages_fts;
+            CREATE VIRTUAL TABLE messages_fts USING fts5(
+                subject_seg,
+                body_seg,
+                from_seg,
+                attachments_seg,
+                content='',
+                contentless_delete=1,
+                tokenize='unicode61'
+            );
+            ",
+        )?;
+        let rows: Vec<(i64, String, String, String, String)> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, subject, text_body, html_body, from_addr FROM messages",
+            )?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+
+        for (msg_id, subject, text_body, html_body, from_addr) in rows {
+            let mut att_stmt = self
+                .conn
+                .prepare("SELECT filename FROM attachments WHERE message_id = ?1")?;
+            let att_names: Vec<String> = att_stmt
+                .query_map(params![msg_id], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let full_body = if html_body.trim().is_empty() {
+                text_body
+            } else {
+                format!("{text_body} {}", strip_html_to_text(&html_body))
+            };
+
+            self.conn.execute(
+                "INSERT INTO messages_fts (rowid, subject_seg, body_seg, from_seg, attachments_seg)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    msg_id,
+                    tokenize_for_index(&subject),
+                    tokenize_for_index(&full_body),
+                    tokenize_for_index(&from_addr),
+                    tokenize_for_index(&att_names.join(" ")),
+                ],
+            )?;
         }
-        self.jieba
-            .cut_for_search(text, true)
-            .into_iter()
-            .map(|t| t.word.trim())
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        Ok(())
     }
 
     pub fn upsert_account(&self, acct: &AccountConfig) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO accounts (name, email, provider, imap_host, imap_port, smtp_host, smtp_port, smtp_starttls, credential_key, color, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "INSERT INTO accounts (name, email, username, provider, imap_host, imap_port, imap_starttls, smtp_host, smtp_port, smtp_starttls, proxy_url, credential_key, color, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(email) DO UPDATE SET
                name = excluded.name,
+               username = excluded.username,
                provider = excluded.provider,
                imap_host = excluded.imap_host,
                imap_port = excluded.imap_port,
+               imap_starttls = excluded.imap_starttls,
                smtp_host = excluded.smtp_host,
                smtp_port = excluded.smtp_port,
                smtp_starttls = excluded.smtp_starttls,
+               proxy_url = excluded.proxy_url,
                credential_key = excluded.credential_key,
                color = excluded.color,
                enabled = excluded.enabled",
             params![
                 acct.name,
                 acct.email,
+                acct.username,
                 acct.provider,
                 acct.imap_host,
                 acct.imap_port,
+                acct.imap_starttls as i64,
                 acct.smtp_host,
                 acct.smtp_port,
                 acct.smtp_starttls as i64,
+                acct.proxy_url,
                 acct.credential_key,
                 acct.color,
                 acct.enabled as i64,
@@ -188,7 +255,7 @@ impl MailStore {
 
     pub fn list_accounts(&self) -> Result<Vec<AccountConfig>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, email, provider, imap_host, imap_port, smtp_host, smtp_port, smtp_starttls, credential_key, color, enabled
+            "SELECT id, name, email, username, provider, imap_host, imap_port, imap_starttls, smtp_host, smtp_port, smtp_starttls, proxy_url, credential_key, color, enabled
              FROM accounts ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -196,15 +263,18 @@ impl MailStore {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 email: row.get(2)?,
-                provider: row.get(3)?,
-                imap_host: row.get(4)?,
-                imap_port: row.get(5)?,
-                smtp_host: row.get(6)?,
-                smtp_port: row.get(7)?,
-                smtp_starttls: row.get::<_, i64>(8)? != 0,
-                credential_key: row.get(9)?,
-                color: row.get(10)?,
-                enabled: row.get::<_, i64>(11)? != 0,
+                username: row.get(3)?,
+                provider: row.get(4)?,
+                imap_host: row.get(5)?,
+                imap_port: row.get(6)?,
+                imap_starttls: row.get::<_, i64>(7)? != 0,
+                smtp_host: row.get(8)?,
+                smtp_port: row.get(9)?,
+                smtp_starttls: row.get::<_, i64>(10)? != 0,
+                proxy_url: row.get(11)?,
+                credential_key: row.get(12)?,
+                color: row.get(13)?,
+                enabled: row.get::<_, i64>(14)? != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -242,7 +312,12 @@ impl MailStore {
         Ok(row)
     }
 
-    pub fn update_folder_cursor(&self, folder_id: i64, uid_validity: u32, last_uid: u32) -> Result<()> {
+    pub fn update_folder_cursor(
+        &self,
+        folder_id: i64,
+        uid_validity: u32,
+        last_uid: u32,
+    ) -> Result<()> {
         self.conn.execute(
             "UPDATE folders SET uid_validity = ?1, last_uid = ?2 WHERE id = ?3",
             params![uid_validity, last_uid, folder_id],
@@ -376,24 +451,33 @@ impl MailStore {
             self.conn.execute(
                 "INSERT INTO attachments (message_id, filename, mime_type, size_bytes, local_path, is_inline)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![msg_id, filename, mime_type, size_bytes, local_path, *is_inline as i64],
+                params![
+                    msg_id,
+                    filename,
+                    mime_type,
+                    size_bytes,
+                    local_path,
+                    *is_inline as i64
+                ],
             )?;
         }
 
-        let subject_seg = self.segment_chinese(&parsed.subject);
         let full_body = if parsed.html_body.trim().is_empty() {
             parsed.text_body.clone()
         } else {
             format!("{} {}", parsed.text_body, strip_html_to_text(&parsed.html_body))
         };
-        let body_seg = self.segment_chinese(&full_body);
-        let from_seg = self.segment_chinese(&parsed.from_addr);
-        let att_seg = self.segment_chinese(&att_names.join(" "));
 
         self.conn.execute(
             "INSERT INTO messages_fts (rowid, subject_seg, body_seg, from_seg, attachments_seg)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![msg_id, subject_seg, body_seg, from_seg, att_seg],
+            params![
+                msg_id,
+                tokenize_for_index(&parsed.subject),
+                tokenize_for_index(&full_body),
+                tokenize_for_index(&parsed.from_addr),
+                tokenize_for_index(&att_names.join(" ")),
+            ],
         )?;
 
         Ok(msg_id)
@@ -411,25 +495,7 @@ impl MailStore {
         let mut conditions = Vec::new();
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
 
-        let trimmed_query = search_query.trim();
-        let fts_match = if !trimmed_query.is_empty() {
-            let tokens = self
-                .jieba
-                .cut_for_search(trimmed_query, true)
-                .into_iter()
-                .map(|t| t.word.trim().replace('"', ""))
-                .filter(|t| !t.is_empty())
-                .map(|t| format!("\"{}\"", t))
-                .collect::<Vec<_>>();
-            if tokens.is_empty() {
-                None
-            } else {
-                Some(tokens.join(" AND "))
-            }
-        } else {
-            None
-        };
-
+        let fts_match = tokenize_for_query(search_query);
         let join_fts = fts_match.is_some();
         if let Some(q) = fts_match {
             values.push(q.into());
@@ -609,12 +675,15 @@ impl MailStore {
             id: 0,
             name: "演示邮箱 (可随时添加真实账号)".to_string(),
             email: "demo@minemail.local".to_string(),
+            username: String::new(),
             provider: "custom".to_string(),
             imap_host: "localhost".to_string(),
             imap_port: 993,
+            imap_starttls: false,
             smtp_host: "localhost".to_string(),
             smtp_port: 465,
             smtp_starttls: false,
+            proxy_url: String::new(),
             credential_key: "demo".to_string(),
             color: "#2563eb".to_string(),
             enabled: false,
@@ -632,8 +701,10 @@ impl MailStore {
             to_addrs: "wangqingliang@xdcx.com".to_string(),
             cc_addrs: String::new(),
             date_ts: now - 1800,
-            snippet: "节点 k8s-worker-03 连续 5 分钟 CPU 使用率达到 93.4%，请及时排查高负载 Pod。".to_string(),
-            text_body: "节点 k8s-worker-03 连续 5 分钟 CPU 使用率达到 93.4%，影响服务 bi-center-backend，请登录控制台排查慢 SQL 或异常流量。".to_string(),
+            snippet: "节点 k8s-worker-03 连续 5 分钟 CPU 使用率达到 93.4%，请及时排查高负载 Pod。"
+                .to_string(),
+            text_body: "节点 k8s-worker-03 连续 5 分钟 CPU 使用率达到 93.4%，影响服务 bi-center-backend，请登录控制台排查慢 SQL 或异常流量。"
+                .to_string(),
             html_body: r#"<div style="font-family: 'Microsoft YaHei UI', sans-serif; color: #1f2328;">
   <div style="background:#fff1f2; border-left:4px solid #e11d48; padding:12px 16px; margin-bottom:16px;">
     <h2 style="margin:0 0 6px 0; color:#be123c; font-size:18px;">P1 集群节点 CPU 告警</h2>
@@ -666,7 +737,8 @@ impl MailStore {
   <p style="font-size:13px; color:#57606a;">建议措施：先通过 SLS 按节点聚合日志，确认是否为定时任务或慢查询拉满。</p>
   <p style="font-size:12px; color:#8c959f;">（本封为内置演示邮件，用于验证 Blitz 纯 Rust HTML 渲染与表格排版）</p>
   <img src="https://tracker.example.com/pixel.gif" width="1" height="1" alt="" />
-</div>"#.to_string(),
+</div>"#
+                .to_string(),
             attachments: Vec::new(),
         };
         self.upsert_message(aid, inbox_id, 1, &demo1, 0, &[])?;
@@ -678,8 +750,10 @@ impl MailStore {
             to_addrs: "wangqingliang@xdcx.com".to_string(),
             cc_addrs: String::new(),
             date_ts: now - 7200,
-            snippet: "您好，您申请的 2026年12月云服务费电子发票已开具，金额 2,480.00 元，请查收附件 PDF。".to_string(),
-            text_body: "您好，您申请的 2026年12月云服务费电子发票已开具，合计金额 2,480.00 元，报销前请核对抬头与税号。".to_string(),
+            snippet: "您好，您申请的 2026年12月云服务费电子发票已开具，金额 2,480.00 元，请查收附件 PDF。"
+                .to_string(),
+            text_body: "您好，您申请的 2026年12月云服务费电子发票已开具，合计金额 2,480.00 元，报销前请核对抬头与税号。"
+                .to_string(),
             html_body: r#"<div style="font-family: 'Microsoft YaHei UI', sans-serif; color:#1f2328;">
   <h2 style="font-size:17px; color:#0969da; margin-top:0;">增值税电子普通发票开具通知</h2>
   <p style="font-size:13px;">您申请的 <b>2026年12月云服务费</b> 电子发票已开具，明细如下：</p>
@@ -689,7 +763,8 @@ impl MailStore {
     <li>附件文件：2026-12_云服务费电子发票.pdf（演示附件）</li>
   </ul>
   <p style="font-size:12px; color:#57606a;">提示：可在顶部切换「发票」标签快速过滤所有发票与报销邮件。</p>
-</div>"#.to_string(),
+</div>"#
+                .to_string(),
             attachments: Vec::new(),
         };
         let demo_atts = vec![(
@@ -708,8 +783,10 @@ impl MailStore {
             to_addrs: "team@xdcx.com".to_string(),
             cc_addrs: String::new(),
             date_ts: now - 86400,
-            snippet: "本周重点完成 BI 中心连接池参数收敛、SelectDB 慢查询排查以及 MineMail 纯 Rust 客户端原型调研。".to_string(),
-            text_body: "本周工作总结：1. 完成 BI 中心连接池参数收敛；2. 排查 SelectDB P99 查询波动；3. 启动纯 Rust 轻量桌面邮箱客户端 MineMail 开发，目标常规内存控制在 20~45 MB。".to_string(),
+            snippet: "本周重点完成 BI 中心连接池参数收敛、SelectDB 慢查询排查以及 MineMail 纯 Rust 客户端原型调研。"
+                .to_string(),
+            text_body: "本周工作总结：1. 完成 BI 中心连接池参数收敛；2. 排查 SelectDB P99 查询波动；3. 启动纯 Rust 轻量桌面邮箱客户端 MineMail 开发，目标常规内存控制在 20~45 MB。"
+                .to_string(),
             html_body: r#"<div style="font-family: 'Microsoft YaHei UI', sans-serif; color:#1f2328;">
   <h2 style="font-size:17px; margin-top:0;">本周工作周报汇总</h2>
   <p style="font-size:13px;">以下为各小组本周核心推进事项：</p>
@@ -734,12 +811,122 @@ impl MailStore {
       </tr>
     </tbody>
   </table>
-</div>"#.to_string(),
+</div>"#
+                .to_string(),
             attachments: Vec::new(),
         };
         self.upsert_message(aid, inbox_id, 3, &demo3, FLAG_SEEN, &[])?;
 
         self.refresh_unread_counts()?;
         Ok(true)
+    }
+}
+
+fn is_cjk(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x3040..=0x30FF
+            | 0xAC00..=0xD7AF
+    )
+}
+
+/// 零内存开销中文分词索引：ASCII 词 + CJK 单字 + 重叠二元词（Bigram）
+pub fn tokenize_for_index(text: &str) -> String {
+    let mut out = Vec::new();
+    let mut ascii_buf = String::new();
+    let mut cjk_buf: Vec<char> = Vec::new();
+
+    let flush_ascii = |buf: &mut String, out: &mut Vec<String>| {
+        if !buf.is_empty() {
+            out.push(std::mem::take(buf));
+        }
+    };
+    let flush_cjk = |buf: &mut Vec<char>, out: &mut Vec<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        for &c in buf.iter() {
+            out.push(c.to_string());
+        }
+        for win in buf.windows(2) {
+            let mut s = String::with_capacity(8);
+            s.push(win[0]);
+            s.push(win[1]);
+            out.push(s);
+        }
+        buf.clear();
+    };
+
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            flush_ascii(&mut ascii_buf, &mut out);
+            cjk_buf.push(ch);
+        } else if ch.is_ascii_alphanumeric() {
+            flush_cjk(&mut cjk_buf, &mut out);
+            ascii_buf.push(ch.to_ascii_lowercase());
+        } else {
+            flush_ascii(&mut ascii_buf, &mut out);
+            flush_cjk(&mut cjk_buf, &mut out);
+        }
+    }
+    flush_ascii(&mut ascii_buf, &mut out);
+    flush_cjk(&mut cjk_buf, &mut out);
+    out.join(" ")
+}
+
+/// 将用户搜索词转换为 FTS5 MATCH 表达式（支持任意中文单字/子串及英文）
+pub fn tokenize_for_query(query: &str) -> Option<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut terms = Vec::new();
+    let mut ascii_buf = String::new();
+    let mut cjk_buf: Vec<char> = Vec::new();
+
+    let flush_ascii = |buf: &mut String, out: &mut Vec<String>| {
+        if !buf.is_empty() {
+            out.push(format!("\"{}\"", std::mem::take(buf)));
+        }
+    };
+    let flush_cjk = |buf: &mut Vec<char>, out: &mut Vec<String>| {
+        if buf.len() == 1 {
+            out.push(format!("\"{}\"", buf[0]));
+        } else if buf.len() >= 2 {
+            for win in buf.windows(2) {
+                let mut s = String::with_capacity(10);
+                s.push('"');
+                s.push(win[0]);
+                s.push(win[1]);
+                s.push('"');
+                out.push(s);
+            }
+        }
+        buf.clear();
+    };
+
+    for ch in trimmed.chars() {
+        if is_cjk(ch) {
+            flush_ascii(&mut ascii_buf, &mut terms);
+            cjk_buf.push(ch);
+        } else if ch.is_ascii_alphanumeric() {
+            flush_cjk(&mut cjk_buf, &mut terms);
+            ascii_buf.push(ch.to_ascii_lowercase());
+        } else {
+            flush_ascii(&mut ascii_buf, &mut terms);
+            flush_cjk(&mut cjk_buf, &mut terms);
+        }
+    }
+    flush_ascii(&mut ascii_buf, &mut terms);
+    flush_cjk(&mut cjk_buf, &mut terms);
+
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" AND "))
     }
 }
